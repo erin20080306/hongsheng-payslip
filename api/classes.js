@@ -1,11 +1,12 @@
 import { google } from 'googleapis';
 
-// 解析日期欄位標題，支援「2/16」「3/1」「08/04 (二)」「[08/04 (二)]」等，統一轉為「M/D」
+// 支援「2/16」「[08/04 (二)]」「[2027/1/1]」等；帶年份時保留，避免跨年度同月日被合併
 function parseDateHeader(raw) {
   const s = (raw || '').toString().replace(/[[\]]/g, '').trim();
-  const m = s.match(/^(\d{1,2})\/(\d{1,2})/);
+  const m = s.match(/^(?:(\d{4})\/)?(\d{1,2})\/(\d{1,2})/);
   if (!m) return null;
-  return `${parseInt(m[1], 10)}/${parseInt(m[2], 10)}`;
+  const monthDay = `${parseInt(m[2], 10)}/${parseInt(m[3], 10)}`;
+  return m[1] ? `${m[1]}/${monthDay}` : monthDay;
 }
 
 // 班別正規化：不同分頁的班別名稱可能不同（如「建國晚班」與「晚班」其實同一班），
@@ -121,7 +122,7 @@ export default async function handler(req, res) {
       const labelPriority = sheetTitle === '蝦皮' ? 2 : 1;
       const valuePriority = sheetTitle === '蝦皮報班' ? 2 : 1;
 
-      // 日期報名欄位（動態偵測，支援 2/16 與 08/04 (二) 等格式，統一轉為 M/D）
+      // 日期報名欄位（動態偵測月/日與年/月/日，保留來源提供的年份）
       const dateColumns = [];
       for (let j = 0; j < headers.length; j++) {
         const norm = parseDateHeader(headers[j]);
@@ -166,7 +167,7 @@ export default async function handler(req, res) {
             warehouse: warehouseValue,
             classValue,
             infoSlots: [],      // 依顯示位置 slot -> { label, labelPrio, value, valuePrio }
-            dates: new Map(),   // date(M/D) -> { values:Set, registered:bool }
+            dates: new Map(),   // date(M/D 或 YYYY/M/D) -> { values:Set, registered:bool }
           });
         }
         const g = mergedGroups.get(groupKey);
@@ -209,7 +210,7 @@ export default async function handler(req, res) {
       }
     }
 
-    // 建立輸出（日期依 月/日 排序）
+    // 建立輸出（依年/月/日排序，未標年的舊欄位排在帶年份的新欄位之前）
     const results = [];
     for (const g of mergedGroups.values()) {
       const registrations = [...g.dates.entries()]
@@ -219,9 +220,13 @@ export default async function handler(req, res) {
           registered: d.registered,
         }))
         .sort((a, b) => {
-          const [am, ad] = a.date.split('/').map(Number);
-          const [bm, bd] = b.date.split('/').map(Number);
-          return (am - bm) || (ad - bd);
+          const aParts = a.date.split('/').map(Number);
+          const bParts = b.date.split('/').map(Number);
+          if (aParts.length === 2) aParts.unshift(0);
+          if (bParts.length === 2) bParts.unshift(0);
+          const [ay, am, ad] = aParts;
+          const [by, bm, bd] = bParts;
+          return (ay - by) || (am - bm) || (ad - bd);
         });
 
       const info = g.infoSlots
